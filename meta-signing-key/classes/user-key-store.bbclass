@@ -76,9 +76,9 @@ def uks_get_pkcs11_proc_env(d):
         if aws_web_ident is not None:
             if aws_role_arn is None:
                 bb.fatal("When AWS_WEB_IDENTITY_TOKEN_FILE is set AWS_ROLE_ARN must also be set")
-            web_ident_env = { "AWS_WEB_IDENTITY_TOKEN_FILE": aws_web_ident,
-                              "AWS_ROLE_ARN": aws_role_arn,
-                              "AWS_REGION": aws_region}
+            web_ident_env.update({ "AWS_WEB_IDENTITY_TOKEN_FILE": aws_web_ident,
+                                   "AWS_ROLE_ARN": aws_role_arn,
+                                   "AWS_REGION": aws_region})
 
         bb.debug(1, f"Using {aws_cred_cmd} for aquiring AWS credentials")
         if aws_cred_cmd:
