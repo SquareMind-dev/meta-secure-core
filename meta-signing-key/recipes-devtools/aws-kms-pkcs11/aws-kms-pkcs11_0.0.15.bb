@@ -23,8 +23,6 @@ SRC_URI = "\
 "
 SRCREV = "48fbe02bb31dcbe05e605f4dcb939165297c8d20"
 
-S = "${WORKDIR}/git"
-
 inherit pkgconfig
 
 EXTRA_OEMAKE += "AWS_SDK_PATH=${STAGING_LIBDIR_NATIVE}/../"

@@ -43,8 +43,6 @@ PARALLEL_MAKE = ""
 
 COMPATIBLE_HOST = '(i.86|x86_64|arm|aarch64).*-linux'
 
-S = "${WORKDIR}/git"
-
 inherit user-key-store perlnative
 
 EXTRA_OEMAKE = "\
