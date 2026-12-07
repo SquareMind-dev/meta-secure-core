@@ -12,7 +12,7 @@ defaults to 10; set it to 0 to disable these retries. When debug
 logging is enabled, every signing attempt is reported.
 
 Signed-off-by: Truls Asheim <truls@squaremind.io>
-Upstream-status: Pending
+Upstream-Status: Pending
 ---
  README.md          |  2 ++
  aws_kms_pkcs11.cpp |  7 +++++--

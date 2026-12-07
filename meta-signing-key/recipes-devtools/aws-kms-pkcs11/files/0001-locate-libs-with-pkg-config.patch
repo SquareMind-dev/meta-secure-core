@@ -1,6 +1,6 @@
 Locate libraries using pkg-config to support build systems
 
-Upstrea-Status: Pending
+Upstream-Status: Pending
 Signed-off-by: Truls Asheim <truls@squaremind.io>
 
 diff --git a/Makefile b/Makefile

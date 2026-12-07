@@ -19,7 +19,7 @@ MODULE_SIG_KEY = "${@'modsign_key.pem' if uks_signing_model(d) != 'pkcs11' else 
 
 inherit user-key-store
 
-_pubkey="certs/modsign_key.crt"
+_pubkey = "certs/modsign_key.crt"
 
 do_configure:prepend() {
     if [ ${MODSIGN_ENABLED} = "1" ]; then
