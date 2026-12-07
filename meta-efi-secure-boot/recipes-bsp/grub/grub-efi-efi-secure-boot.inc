@@ -16,6 +16,9 @@ GRUB_MOKVERIFY_PATCH = " \
     file://0008-efi-fallback-to-legacy-mode-if-mok2verify-is-loaded.patch \
     file://0009-mok2verify-remove-unused-parameter-from-grub_efi_mok.patch \
     file://0010-Disable-setting-page-permissions-for-loaded-modules.patch \
+    file://0010-mok2verify-fix-signature-file-check-in-_grub_verify_.patch \
+    file://0011-mok2verify-ignore-a-MokSBState-the-OS-could-have-cre.patch \
+    file://0012-mok2verify-verify-the-file-contents-grub-actually-us.patch \
 "
 
 SRC_URI:append:class-target = " \

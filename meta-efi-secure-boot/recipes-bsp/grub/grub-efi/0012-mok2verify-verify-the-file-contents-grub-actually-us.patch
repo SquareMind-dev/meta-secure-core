@@ -1,0 +1,277 @@
+From 33df72afe6daaa4b53a3438c6865e83f96345a89 Mon Sep 17 00:00:00 2001
+From: Truls Asheim <truls@asheim.dk>
+Date: Mon, 30 Nov 2026 11:43:15 +0000
+Subject: [PATCH] mok2verify: verify the file contents grub actually uses
+
+The MOK2 checks verify a separate read of the file (kernel, initrd) or
+let SELoader read its own copy by path (configs), and the loaders then
+read the file again. A storage device that returns different data on
+the second read gets unverified contents loaded.
+
+Register a grub file verifier backed by the MOK2 Verify Protocol. grub
+then reads each kernel, initrd, multiboot image and config file once,
+verifies that buffer against "<file>.p7b" and serves every later read
+from it. A signature that does not cover exactly the buffer is
+rejected.
+
+The shim_lock verifier, which refuses unsigned grub modules under
+Secure Boot, is disabled when SELoader is used. Apply the same
+default-deny policy to file types that cannot be verified, so
+modules, device trees, ACPI tables etc. are refused under Secure Boot.
+
+The verifier is only active when SELoader's MOK2 Verify Protocol is
+present and Secure Boot is enabled, like the existing checks.
+
+Upstream-Status: Inappropriate [embedded specific]
+---
+ grub-core/lib/efi/mok2verify.c | 230 +++++++++++++++++++++++++++++++++
+ 1 file changed, 230 insertions(+)
+
+diff --git a/grub-core/lib/efi/mok2verify.c b/grub-core/lib/efi/mok2verify.c
+index cfd471a..7b34d45 100644
+--- a/grub-core/lib/efi/mok2verify.c
++++ b/grub-core/lib/efi/mok2verify.c
+@@ -38,6 +38,9 @@
+ #include <grub/efi/api.h>
+ #include <grub/efi/efi.h>
+ #include <grub/efi/mok2verify.h>
++#include <grub/dl.h>
++#include <grub/verify.h>
++#include <grub/i18n.h>
+ 
+ GRUB_MOD_LICENSE ("GPLv2+");
+ 
+@@ -304,3 +307,230 @@ grub_verify_file (const char *path)
+ }
+ 
+ #pragma GCC diagnostic error "-Wvla"
++
++/*
++ * File verifier backed by the MOK2 Verify Protocol.
++ *
++ * The checks above are made on a separate read of the file (or, for
++ * grub_verify_file, on a copy SELoader reads from its own device), and
++ * the loaders then read the file again. Registering a verifier makes
++ * grub read the file once, verify that buffer and serve every later
++ * read from it, so the bytes that are verified are the bytes that are
++ * used.
++ *
++ * meta-secure-core disables grub's shim_lock verifier, which is what
++ * refuses unsigned grub modules under Secure Boot. Apply the same
++ * default-deny policy here for file types that cannot be verified.
++ */
++
++#define MOK2_MAX_SIGNATURE_SIZE (1024 * 1024)
++
++struct mok2_verifier_context
++{
++  char *name;
++  void *sig;
++  grub_size_t sig_size;
++};
++
++static int mok2_verifier_active = -1;
++
++static int
++mok2_verifier_enabled (void)
++{
++  if (mok2_verifier_active < 0)
++    {
++      mok2_verifier_active =
++	grub_efi_locate_protocol (&grub_efi_mok2_verify_protoco_guid, 0) != NULL
++	&& grub_is_secured () == 1;
++      grub_errno = GRUB_ERR_NONE;
++      grub_dprintf ("mok2verify", "file verifier %s\n",
++		    mok2_verifier_active ? "enabled" : "disabled");
++    }
++
++  return mok2_verifier_active;
++}
++
++static void
++mok2_verifier_close (void *context)
++{
++  struct mok2_verifier_context *ctx = context;
++
++  if (!ctx)
++    return;
++
++  grub_free (ctx->name);
++  grub_free (ctx->sig);
++  grub_free (ctx);
++}
++
++static grub_err_t
++mok2_verifier_init (grub_file_t io, enum grub_file_type type,
++		    void **context, enum grub_verify_flags *flags)
++{
++  struct mok2_verifier_context *ctx;
++  grub_file_t sigfile = NULL;
++  char *sigpath = NULL;
++  grub_off_t size;
++
++  *flags = GRUB_VERIFY_FLAGS_SKIP_VERIFICATION;
++  *context = NULL;
++
++  if (!mok2_verifier_enabled ())
++    return GRUB_ERR_NONE;
++
++  switch (type & GRUB_FILE_TYPE_MASK)
++    {
++    /* Files whose content is used: must carry a valid .p7b signature. */
++    case GRUB_FILE_TYPE_LINUX_KERNEL:
++    case GRUB_FILE_TYPE_LINUX_INITRD:
++    case GRUB_FILE_TYPE_MULTIBOOT_KERNEL:
++    case GRUB_FILE_TYPE_MULTIBOOT_MODULE:
++    case GRUB_FILE_TYPE_CONFIG:
++      break;
++
++    /* Verified by the firmware (and SELoader's Security2 hook) on LoadImage. */
++    case GRUB_FILE_TYPE_EFI_CHAINLOADED_IMAGE:
++    /* Files that do not affect the Secure Boot state (as in shim_lock). */
++    case GRUB_FILE_TYPE_NONE:
++    case GRUB_FILE_TYPE_LOOPBACK:
++    case GRUB_FILE_TYPE_SIGNATURE:
++    case GRUB_FILE_TYPE_PUBLIC_KEY:
++    case GRUB_FILE_TYPE_PUBLIC_KEY_TRUST:
++    case GRUB_FILE_TYPE_PRINT_BLOCKLIST:
++    case GRUB_FILE_TYPE_TESTLOAD:
++    case GRUB_FILE_TYPE_GET_SIZE:
++    case GRUB_FILE_TYPE_ZFS_ENCRYPTION_KEY:
++    case GRUB_FILE_TYPE_CAT:
++    case GRUB_FILE_TYPE_HEXCAT:
++    case GRUB_FILE_TYPE_CMP:
++    case GRUB_FILE_TYPE_HASHLIST:
++    case GRUB_FILE_TYPE_TO_HASH:
++    case GRUB_FILE_TYPE_KEYBOARD_LAYOUT:
++    case GRUB_FILE_TYPE_PIXMAP:
++    case GRUB_FILE_TYPE_GRUB_MODULE_LIST:
++    case GRUB_FILE_TYPE_THEME:
++    case GRUB_FILE_TYPE_GETTEXT_CATALOG:
++    case GRUB_FILE_TYPE_FS_SEARCH:
++    case GRUB_FILE_TYPE_LOADENV:
++    case GRUB_FILE_TYPE_SAVEENV:
++    case GRUB_FILE_TYPE_VERIFY_SIGNATURE:
++      return GRUB_ERR_NONE;
++
++    /* Everything else, notably grub modules, cannot be verified. */
++    default:
++      return grub_error (GRUB_ERR_ACCESS_DENIED,
++			 N_("%s: file type %d is prohibited by secure boot policy"),
++			 io->name, type & GRUB_FILE_TYPE_MASK);
++    }
++
++  ctx = grub_zalloc (sizeof (*ctx));
++  if (!ctx)
++    return grub_errno;
++
++  ctx->name = grub_strdup (io->name);
++  sigpath = grub_xasprintf ("%s.p7b", io->name);
++  if (!ctx->name || !sigpath)
++    goto fail;
++
++  sigfile = grub_file_open (sigpath, GRUB_FILE_TYPE_SIGNATURE
++					| GRUB_FILE_TYPE_NO_DECOMPRESS);
++  if (!sigfile)
++    {
++      grub_error (GRUB_ERR_ACCESS_DENIED,
++		  N_("%s: signature file %s is missing"), io->name, sigpath);
++      goto fail;
++    }
++
++  size = grub_file_size (sigfile);
++  if (size == 0 || size > MOK2_MAX_SIGNATURE_SIZE)
++    {
++      grub_error (GRUB_ERR_ACCESS_DENIED,
++		  N_("%s: invalid signature file size"), sigpath);
++      goto fail;
++    }
++
++  ctx->sig_size = size;
++  ctx->sig = grub_malloc (ctx->sig_size);
++  if (!ctx->sig)
++    goto fail;
++
++  if (grub_file_read (sigfile, ctx->sig, ctx->sig_size)
++      != (grub_ssize_t) ctx->sig_size)
++    {
++      if (!grub_errno)
++	grub_error (GRUB_ERR_ACCESS_DENIED,
++		    N_("%s: cannot read signature file"), sigpath);
++      goto fail;
++    }
++
++  grub_file_close (sigfile);
++  grub_free (sigpath);
++
++  *context = ctx;
++  *flags = GRUB_VERIFY_FLAGS_SINGLE_CHUNK;
++  return GRUB_ERR_NONE;
++
++ fail:
++  if (sigfile)
++    grub_file_close (sigfile);
++  grub_free (sigpath);
++  mok2_verifier_close (ctx);
++  if (grub_errno == GRUB_ERR_NONE)
++    grub_error (GRUB_ERR_ACCESS_DENIED, N_("%s: cannot verify file"), io->name);
++  return grub_errno;
++}
++
++static grub_err_t
++mok2_verifier_write (void *context, void *buf, grub_size_t size)
++{
++  struct mok2_verifier_context *ctx = context;
++  efi_mok2_verify_protocol_t *mok2;
++  void *data = buf;
++  grub_efi_uintn_t data_size = size;
++  grub_efi_status_t status;
++
++  mok2 = grub_efi_locate_protocol (&grub_efi_mok2_verify_protoco_guid, 0);
++  if (!mok2)
++    return grub_error (GRUB_ERR_ACCESS_DENIED,
++		       N_("%s: MOK2 verify protocol is unavailable"), ctx->name);
++
++  status = mok2->verify_file_buffer (mok2, &data, &data_size,
++				     ctx->sig, ctx->sig_size);
++  if (status != GRUB_EFI_SUCCESS)
++    return grub_error (GRUB_ERR_ACCESS_DENIED,
++		       N_("%s: signature verification failed (err: 0x%lx)"),
++		       ctx->name, (long) status);
++
++  /*
++   * A signature that carries the content instead of a hash makes
++   * SELoader copy that content into the buffer. Only accept the result
++   * if it still covers exactly the buffer that will be used.
++   */
++  if (data != buf || data_size != size)
++    return grub_error (GRUB_ERR_ACCESS_DENIED,
++		       N_("%s: signature does not cover the whole file"),
++		       ctx->name);
++
++  grub_dprintf ("mok2verify", "verified %s (%" PRIuGRUB_SIZE " bytes)\n",
++		ctx->name, size);
++
++  return GRUB_ERR_NONE;
++}
++
++static struct grub_file_verifier mok2_verifier =
++  {
++    .name = "mok2verify",
++    .init = mok2_verifier_init,
++    .write = mok2_verifier_write,
++    .close = mok2_verifier_close,
++  };
++
++GRUB_MOD_INIT (mok2verify)
++{
++  grub_verifier_register (&mok2_verifier);
++}
++
++GRUB_MOD_FINI (mok2verify)
++{
++  grub_verifier_unregister (&mok2_verifier);
++}
+-- 
+2.53.0
+

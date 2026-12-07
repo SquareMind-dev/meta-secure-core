@@ -1,0 +1,54 @@
+From 252d96ba8ed41601d71d33583c8d06769392c2ef Mon Sep 17 00:00:00 2001
+From: Truls Asheim <truls@asheim.dk>
+Date: Mon, 30 Nov 2026 11:43:15 +0000
+Subject: [PATCH] mok2verify: fix signature file check in
+ _grub_verify_file_buffer
+
+After opening "<path>.p7b" the function checked the wrong handle
+(file instead of sigfile), so a missing signature file led to
+grub_file_size() and grub_file_read() being called on a NULL file.
+Check sigfile, report the missing signature as an access denial and
+release sigpath on all paths.
+
+Upstream-Status: Inappropriate [embedded specific]
+---
+ grub-core/lib/efi/mok2verify.c | 15 ++++++++++-----
+ 1 file changed, 10 insertions(+), 5 deletions(-)
+
+diff --git a/grub-core/lib/efi/mok2verify.c b/grub-core/lib/efi/mok2verify.c
+index 9a620e9..93105aa 100644
+--- a/grub-core/lib/efi/mok2verify.c
++++ b/grub-core/lib/efi/mok2verify.c
+@@ -145,12 +145,16 @@ _grub_verify_file_buffer (const char *path)
+ 
+   /*By now only supported p7b file veryfing*/
+   sigpath = grub_xasprintf("%s.p7b", path);
++  if (!sigpath)
++    goto fail;
++
+   sigfile = grub_file_open (sigpath, GRUB_FILE_TYPE_SIGNATURE);
+-  if (!file) {
+-    grub_error (GRUB_ERR_BAD_OS, N_("Cannot find the signature file %s"),
+-                    sigpath);
+-    return grub_errno;
+-  }
++  if (!sigfile)
++    {
++      grub_error (GRUB_ERR_ACCESS_DENIED, N_("cannot find the signature file %s"),
++                  sigpath);
++      goto fail;
++    }
+ 
+   sigdata_size = grub_file_size (sigfile);
+   sigdata = grub_malloc (sigdata_size);
+@@ -173,6 +177,7 @@ _grub_verify_file_buffer (const char *path)
+     grub_error (grub_errno, N_("failed to verify file %s"), path);
+ 
+ fail:
++  grub_free (sigpath);
+   if (data)
+     grub_free (data);
+   if (sigdata)
+-- 
+2.53.0
+
