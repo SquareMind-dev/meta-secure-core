@@ -10,12 +10,63 @@ and when signing the EFI variable. Previously, the engine would be
 freed after using it to acquire the private key causing subsequent
 signing operations that depend on the engine to fail.
 
+efi-updatevar.c, the other caller of read_private_key(), now loads and
+initialises the engine itself and keeps it until the variable is signed.
+It passed the engine name where an ENGINE handle is expected, which gcc 14+
+rejects (-Wincompatible-pointer-types).
+
 Signed-off-by: Truls Asheim <truls@asheim.dk>
+Upstream-Status: Pending
+
 ---
+ efi-updatevar.c        | 18 +++++++++++++-
  include/openssl_sign.h |  2 +-
  lib/openssl_sign.c     | 56 ++++++++++++++++++++++--------------------
- 2 files changed, 31 insertions(+), 27 deletions(-)
+ 3 files changed, 48 insertions(+), 28 deletions(-)
 
+diff --git a/efi-updatevar.c b/efi-updatevar.c
+index 5f626be..de27be5 100644
+--- a/efi-updatevar.c
++++ b/efi-updatevar.c
+@@ -19,6 +19,7 @@
+ #include <openssl/bio.h>
+ #include <openssl/err.h>
+ #include <openssl/pem.h>
++#include <openssl/engine.h>
+ 
+ #define __STDC_VERSION__ 199901L
+ #include <efi.h>
+@@ -296,7 +297,18 @@ main(int argc, char *argv[])
+ 			fprintf(stderr, "Can't update variable%s without a key\n", variable_is_setupmode() ? "" : " in User Mode");
+ 			exit(1);
+ 		}
+-		EVP_PKEY *pkey = read_private_key(engine, key_file);
++		/* Keep the engine initialised until signing below is done */
++		ENGINE *e = NULL;
++		if (engine) {
++			ENGINE_load_builtin_engines();
++			e = ENGINE_by_id(engine);
++			if (!e || !ENGINE_init(e)) {
++				fprintf(stderr, "Failed to load engine: %s\n", engine);
++				ERR_print_errors_fp(stderr);
++				exit(1);
++			}
++		}
++		EVP_PKEY *pkey = read_private_key(e, key_file);
+ 		if (!pkey) {
+ 			fprintf(stderr, "error reading private key %s\n", key_file);
+ 			exit(1);
+@@ -373,6 +385,10 @@ main(int argc, char *argv[])
+ 		memcpy(ptr, buf, st.st_size);
+ 
+ 		sign_efi_var_ssl(signbuf, signbuflen, pkey, X, &tmp, &sigsize);
++		if (e) {
++			ENGINE_finish(e);
++			ENGINE_free(e);
++		}
+ 
+ 		EFI_VARIABLE_AUTHENTICATION_2 *var_auth = malloc(sizeof(EFI_VARIABLE_AUTHENTICATION_2) + sigsize);
+ 		var_auth->TimeStamp = timestamp;
 diff --git a/include/openssl_sign.h b/include/openssl_sign.h
 index 136ad75..5ca6ffb 100644
 --- a/include/openssl_sign.h
@@ -132,4 +183,3 @@ index 714ce1a..65dcdb9 100644
  		return read_engine_private_key(engine, keyfile);
 -- 
 2.43.0
-
