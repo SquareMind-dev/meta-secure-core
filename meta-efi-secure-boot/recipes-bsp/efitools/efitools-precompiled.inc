@@ -8,7 +8,7 @@ do_compile[noexec] = "1"
 do_install() {
     #echo > ${D}${EFI_BOOT_PATH}/LockDown.efi
     if [ x"${UEFI_SB}" = x"1" ]; then
-        install -D -m 0755 ${WORKDIR}/${UEFI_SB_ARTIFACTS_DIR}/LockDown.efi ${D}${EFI_BOOT_PATH}/LockDown.efi
+        install -D -m 0755 ${UNPACKDIR}/${UEFI_SB_ARTIFACTS_DIR}/LockDown.efi ${D}${EFI_BOOT_PATH}/LockDown.efi
     fi
 }
 
