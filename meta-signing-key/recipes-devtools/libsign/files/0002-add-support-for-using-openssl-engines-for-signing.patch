@@ -124,7 +124,7 @@ new file mode 100644
 index 0000000..93d8487
 --- /dev/null
 +++ b/src/lib/engine.c
-@@ -0,0 +1,108 @@
+@@ -0,0 +1,122 @@
 +/*
 + * Copyright (c) 2017, Wind River Systems, Inc.
 + *
@@ -204,9 +204,19 @@ index 0000000..93d8487
 +	ENGINE_ctrl_cmd(e, "SET_USER_INTERFACE", 0, ui,
 +	                0, 1);
 +
++	/* ENGINE_set_default() only initializes the engine while
++	 * registering methods; libp11 >= 0.4.13 registers them lazily. */
++	if (!ENGINE_init(e)) {
++		err("Failed to initialize engine %s\n", engine);
++		ERR_print_errors_fp(stderr);
++		ENGINE_free(e);
++		return NULL;
++	}
++
 +	if (!ENGINE_set_default(e, ENGINE_METHOD_ALL)) {
 +		err("can't use that engine\n");
 +		ERR_print_errors_fp(stderr);
++		ENGINE_finish(e);
 +		ENGINE_free(e);
 +		return NULL;
 +	}
@@ -226,6 +236,10 @@ index 0000000..93d8487
 +		pkey = libsign_key_load(filename);
 +	} else if (keyform == LIBSIGN_KEYFORM_ENGINE) {
 +		pkey = ENGINE_load_private_key(e, filename, ui, NULL);
++		if (!pkey) {
++			err("Failed to load private key %s from engine\n", filename);
++			ERR_print_errors_fp(stderr);
++		}
 +	} else {
 +		err("Unrecognized keyform\n");
 +		ERR_print_errors_fp(stderr);

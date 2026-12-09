@@ -4,6 +4,13 @@ Date:   Fri Jul 26 10:12:08 2019 -0400
 
     Modify sbsign to work with AWS CloudHSM -- details in README
 
+    Also initialize the engine explicitly with ENGINE_init().
+    ENGINE_set_default() only initializes an engine while registering
+    its methods, and libp11 >= 0.4.13 registers them lazily when the
+    first key is loaded, so the pkcs11 engine stayed uninitialized and
+    ENGINE_load_private_key() failed without an error message. Print
+    the OpenSSL error queue when the engine key cannot be loaded.
+
 Upstream-Status: Denied [See explanation in readme]
 Signed-off-by: Truls Asheim <truls@squaremind.io>
 
@@ -30,7 +37,7 @@ index fdeed07..3b668da 100644
 +A. Generate a PKI suitable for UEFI code signing as usual using the openssl commands, but be sure to add the switch: -engine cloudhsm
 +B. Specify the new switch --keyform that this fork adds when using sbsign: sbsign --engine cloudhsm --key <keyfile> --keyform PEM --cert <cert> <kernelfile>
 diff --git a/src/fileio.c b/src/fileio.c
-index 032eb1e..c0d5484 100644
+index 929bb00..48133f2 100644
 --- a/src/fileio.c
 +++ b/src/fileio.c
 @@ -39,7 +39,6 @@
@@ -57,7 +64,7 @@ index 032eb1e..c0d5484 100644
  	e = ENGINE_by_id(engine);
  
  	if (!e) {
-@@ -79,21 +75,39 @@ EVP_PKEY *fileio_read_engine_key(const char *engine, const char *filename)
+@@ -79,21 +75,57 @@ EVP_PKEY *fileio_read_engine_key(const char *engine, const char *filename)
  	if (!ui) {
  		fprintf(stderr, "Failed to create UI method\n");
  		ERR_print_errors_fp(stderr);
@@ -67,16 +74,26 @@ index 032eb1e..c0d5484 100644
  	}
  	UI_method_set_reader(ui, ui_read);
  
--	if (!ENGINE_init(e)) {
--		fprintf(stderr, "Failed to initialize engine %s\n", engine);
--		ERR_print_errors_fp(stderr);
--		goto out_free;
 +	ENGINE_ctrl_cmd(e, "SET_USER_INTERFACE", 0, ui,
 +	                0, 1);
++
++	/* Initialize the engine explicitly. ENGINE_set_default() only
++	 * initializes it while registering methods, and engines that bind
++	 * their methods lazily (libp11 >= 0.4.13 registers them when the
++	 * first key is loaded) would otherwise stay uninitialized, making
++	 * ENGINE_load_private_key() fail. */
+ 	if (!ENGINE_init(e)) {
+ 		fprintf(stderr, "Failed to initialize engine %s\n", engine);
+ 		ERR_print_errors_fp(stderr);
+-		goto out_free;
++		ENGINE_free(e);
++		return NULL;
++	}
 +
 +	if (!ENGINE_set_default(e, ENGINE_METHOD_ALL)) {
 +	    fprintf(stderr, "can't use that engine\n");
 +	    ERR_print_errors_fp(stderr);
++	    ENGINE_finish(e);
 +	    ENGINE_free(e);
 +	    return NULL;
  	}
@@ -96,6 +113,11 @@ index 032eb1e..c0d5484 100644
 +		pkey = fileio_read_pkey(filename);
 +	} else if (keyform == KEYFORM_ENGINE) {
 +		pkey = ENGINE_load_private_key(e, filename, ui, NULL);
++		if (!pkey) {
++			fprintf(stderr, "Failed to load private key %s from engine\n",
++				filename);
++			ERR_print_errors_fp(stderr);
++		}
 +	} else {
 +		fprintf(stderr, "Unrecognized keyform\n");
 +		ERR_print_errors_fp(stderr);
@@ -129,7 +151,7 @@ index b3ed22c..bbff4f8 100644
  
  int fileio_read_file(void *ctx, const char *filename,
 diff --git a/src/sbsign.c b/src/sbsign.c
-index 3a5ed32..6bd43e7 100644
+index 3a5ed32..b5924e2 100644
 --- a/src/sbsign.c
 +++ b/src/sbsign.c
 @@ -73,6 +73,7 @@ static struct option options[] = {
